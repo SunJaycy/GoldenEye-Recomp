@@ -51,6 +51,13 @@ If you want to build from source you'll need:
 * Python 3
 * Your own game files
 
+## Xbox 360
+
+The Xbox 360 build runs your own `default.xex` natively on the console, on its own Xenon CPU and Xenos GPU. This
+project's hooks are patched in: the Community Edition fixes, the hidden debug menu and a Back + Start menu. Build
+the payload with `python3 scripts/build_xbox360.py --package`, put your game files in the package's `data/`, run
+its `patch_game.py`, and start `default.xex` from Aurora. See [docs/xbox360.md](docs/xbox360.md).
+
 ## Known Issues
 
 * AMD GPUs may crash or fail to boot the game.

@@ -1,0 +1,158 @@
+# What the Xbox 360 build does with each [[midasm_hook]] in ge_config.toml (tools/xex360/hooks.py says how).
+#
+#   skip    nothing; `why` says what the console does instead
+#   patch   writes `write` over the instruction, after checking it is `expect` (or a bl to `expect_bl`)
+#   native  a branch to a trampoline into the C++ function of that name in platform/xbox360/hooks/ (or `function`)
+#
+# `expect` / `expect_bl` on a native hook check the instruction the hook replaces or follows, so a different XEX fails
+# the patch instead of being patched blind. They are the instructions ge_hooks.cpp's comments name; a hook whose
+# comment doesn't name its instruction has none.
+#
+# A hook in ge_config.toml without an entry here fails the build.
+
+# --- What the PC's runtime needs and the console doesn't -------------------------------------------------------------
+
+[hooks.ge_dbg_now]
+mode = "skip"
+why = "feeds the frame wait a clock the PC runtime never ticks; the console's kernel ticks it"
+
+[hooks.ge_diag_vdswap]
+mode = "skip"
+why = "samples the PC's emulated command processor at each present; the console's GPU completes its own fences"
+
+# F1-F8: the code at 0x830E0200-0x830E0750 that ReXGlue couldn't follow into, rewritten in C++ on the PC. On the
+# console the CPU runs that code itself.
+[hooks.ge_hook_830E0670]
+mode = "skip"
+why = "F3: the CPU runs 0x830E0670 itself"
+
+[hooks.ge_hook_830E0630]
+mode = "skip"
+why = "F1: the CPU runs 0x830E0630 itself"
+
+[hooks.ge_hook_830E0200]
+mode = "skip"
+why = "F4: the CPU runs 0x830E0200 itself"
+
+[hooks.ge_hook_830E04D0]
+mode = "skip"
+why = "F5: the CPU runs 0x830E04D0 itself"
+
+[hooks.ge_hook_830E0560]
+mode = "skip"
+why = "F6: the CPU runs 0x830E0560 itself"
+
+[hooks.ge_hook_830E0460]
+mode = "skip"
+why = "F7: the CPU runs 0x830E0460 itself"
+
+[hooks.ge_hook_830E0750]
+mode = "skip"
+why = "F8: the CPU runs 0x830E0750 itself"
+
+[hooks.ge_f2_driver]
+mode = "skip"
+why = "F2: the CPU runs sub_820F7968's loop itself"
+
+[hooks.ge_f2_skip]
+mode = "skip"
+why = "F2: the CPU runs sub_820F7968's loop itself"
+
+# --- Input ---------------------------------------------------------------------------------------------------------
+
+# On the PC: keyboard and mouse into the slot-0 pad, and the CE data fixes once. On the console: the CE data fixes
+# once, at the same moment (the first poll, before any level loads), and Back + Start for the GoldenEye 360 menu.
+[hooks.ge_inject_keyboard]
+mode = "native"
+function = "ge360_input_poll"
+
+[hooks.ge_debug_gate]
+mode = "native"
+expect = 0x419A0020  # beq cr6,0x82189F4C
+
+# --- BeanTools Community Edition: instruction patches, as finalizer.c writes them ----------------------------------
+
+[hooks.ge_ce_door_vol]
+mode = "patch"
+expect = 0x38600000  # li r3,0
+write = 0x38600001   # li r3,1
+
+[hooks.ge_ce_beta_str]
+mode = "patch"
+expect = 0x60639D97  # ori r3,r3,0x9D97
+write = 0x60639CE3   # ori r3,r3,0x9CE3
+
+[hooks.ge_ce_blur]
+mode = "patch"
+expect = 0x409A019C  # bne cr6,+0x19C
+write = 0x60000000   # nop
+
+[hooks.ge_ce_intro_gfx]
+mode = "patch"
+expect = 0x409A0024  # bne cr6,0x82099750
+write = 0x48000024   # b 0x82099750
+
+[hooks.ge_ce_mp_charcount]
+mode = "patch"
+expect = 0x39600021  # li r11,0x21
+write = 0x39600032   # li r11,0x32
+
+# --- BeanTools Community Edition: the hack functions, in C++ (platform/xbox360/hooks/ce_hooks.cpp) -----------------
+
+# CE nops this store and seeds the global with its data fixes; the PC stores 2.0f again after it instead, which holds
+# with the level fixes off too, so the console does the same.
+[hooks.ge_ce_near_clip]
+mode = "native"
+expect = 0xD00B0014  # stfs f0,0x14(r11)
+
+[hooks.ge_ce_audio_dist]
+mode = "native"
+expect = 0xD01F005C  # stfs f0,0x5C(r31)
+
+[hooks.ge_ce_mp_door]
+mode = "native"
+expect = 0x817E00E8  # lwz r11,0xE8(r30)
+
+[hooks.ge_ce_mp_collision]
+mode = "native"
+expect_bl = 0x820B3E90
+
+[hooks.ge_ce_golden_gun]
+mode = "native"
+
+[hooks.ge_ce_p2_fog]
+mode = "native"
+
+[hooks.ge_ce_armor_fix]
+mode = "native"
+
+[hooks.ge_ce_remote_weapon_sfx]
+mode = "native"
+expect = 0x7D6A5A14  # add r11,r10,r11
+
+[hooks.ge_ce_sfx_3d]
+mode = "native"
+expect_bl = 0x82144920
+
+[hooks.ge_ce_gasp]
+mode = "native"
+expect_bl = 0x82144920
+
+[hooks.ge_ce_death_tune]
+mode = "native"
+
+[hooks.ge_ce_killtune_float]
+mode = "native"
+expect = 0xC02B03AC  # lfs f1,0x3AC(r11)
+
+[hooks.ge_ce_watch_music_read]
+mode = "native"
+
+[hooks.ge_ce_watch_sfx_read]
+mode = "native"
+
+[hooks.ge_ce_watch_music_save]
+mode = "native"
+
+[hooks.ge_ce_watch_sfx_save]
+mode = "native"

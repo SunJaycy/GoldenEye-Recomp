@@ -1,0 +1,85 @@
+name: Xbox 360 release
+# A release of the Xbox 360 package (docs/xbox360.md, "Releases"): push a tag xbox360-v1.2.3, or run this workflow
+# by hand with a version. It runs the Xbox 360 checks and build first (xbox360.yml), then attaches
+# goldeneye360-<version>-xbox360.zip to a release.
+#
+# The package holds no game code or data (the console's default.xex is made from your own files by its
+# patch_game.py), so by default the release is made in this repository. To publish somewhere else instead (a private
+# builds repository, as jgordon165/daytona-arcade-builds is for Daytona), set in Settings > Secrets and variables >
+# Actions:
+#   variable GE360_RELEASE_REPO   the repository the releases go to
+#   secret   GE360_RELEASE_TOKEN  a fine-grained token, Contents: read and write, on it
+on:
+  push:
+    tags: ['xbox360-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, three numbers (1.2.3)'
+        required: true
+        default: '1.0.0'
+permissions:
+  contents: read
+concurrency:
+  group: xbox360-release
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      payload: ${{ steps.version.outputs.payload }}
+    steps:
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then v="$INPUT_VERSION"; else v="${REF_NAME#xbox360-v}"; fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::the version must be three numbers, as 1.2.3 (got '$v')"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "payload=$v.0" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/xbox360.yml
+    with:
+      version: ${{ needs.version.outputs.payload }}
+    secrets: inherit
+
+  release:
+    needs: [version, checks]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: goldeneye360-xbox360
+          path: dist
+      - name: Publish
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OTHER_REPO: ${{ vars.GE360_RELEASE_REPO }}
+          OTHER_TOKEN: ${{ secrets.GE360_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          repo="$GITHUB_REPOSITORY"
+          if [ -n "$OTHER_REPO" ]; then
+            if [ -z "$OTHER_TOKEN" ]; then echo "::error::GE360_RELEASE_REPO is set but GE360_RELEASE_TOKEN is not"; exit 1; fi
+            repo="$OTHER_REPO"
+            export GH_TOKEN="$OTHER_TOKEN"
+          fi
+          tag="xbox360-v$VERSION"
+          notes="GoldenEye 007 for the Xbox 360 (native), $VERSION, from $GITHUB_REPOSITORY@$GITHUB_SHA. Put your own game files in GoldenEye360/data (default.xex decrypted), run patch_game.py on your PC, then copy GoldenEye360 to the console and start default.xex. See README.txt inside."
+          ls -l dist
+          if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --repo "$repo" --clobber
+          else
+            gh release create "$tag" dist/*.zip --repo "$repo" --title "GoldenEye 360 $VERSION" --notes "$notes" \
+              $([ "$repo" = "$GITHUB_REPOSITORY" ] && echo --target "$GITHUB_SHA")
+          fi

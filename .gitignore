@@ -39,3 +39,7 @@ ge.toml
 *.user
 Thumbs.db
 .DS_Store
+
+# --- Xbox 360 build (docs/xbox360.md) ---
+/extern/
+__pycache__/

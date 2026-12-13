@@ -13,6 +13,7 @@
 //
 // Values + addresses are 1:1 with finalizer.c (verified against our exact image).
 
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -34,14 +35,19 @@
 namespace {
 
 // Guest RAM is big-endian. data_write(addr,val) wrote val MSB-first; replicate.
+// The PC swaps; the Xbox 360 build (platform/xbox360), big-endian itself, doesn't.
+inline uint32_t ToGuest(uint32_t v) {
+  if constexpr (std::endian::native == std::endian::little) return __builtin_bswap32(v);
+  return v;
+}
 inline void W(uint8_t* b, uint32_t ga, uint32_t v) {
-  uint32_t s = __builtin_bswap32(v);
+  uint32_t s = ToGuest(v);
   std::memcpy(b + ga, &s, 4);
 }
 inline uint32_t RD(uint8_t* b, uint32_t ga) {
   uint32_t v;
   std::memcpy(&v, b + ga, 4);
-  return __builtin_bswap32(v);
+  return ToGuest(v);
 }
 // Blob memcpy: finalizer wrote blob[i] to consecutive guest addrs (raw bytes,
 // already big-endian) -- a straight byte copy.

@@ -1,0 +1,95 @@
+name: Xbox 360 build
+# The Xbox 360 build (docs/xbox360.md):
+#   hooks    every [[midasm_hook]] in ge_config.toml has a policy in platform/xbox360/hooks360.toml; the patcher's tests
+#            (the payload's move, the XEX writer against xsdk's elf2xex byte for byte, a whole patch); and the
+#            generated trampolines and the guest-call bridge run under qemu-ppc against a stand-in game, every kind of
+#            hook site the manifest uses
+#   payload  xsdk and its toolchain (cached), then the payload built and packaged; the package is uploaded as an
+#            artifact. It holds no game code or data: the console's default.xex is made from your own files, on your
+#            PC, by the package's patch_game.py.
+on:
+  push:
+    branches: ['**'] # not tags: a release tag runs this through xbox360-release.yml
+    paths: ['src/ge_ce_patches.cpp', 'src/ce_patches/**', 'ge_config.toml', 'platform/xbox360/**', 'tools/xex360/**',
+            'scripts/setup_xsdk.py', 'scripts/build_xbox360.py', '.github/workflows/xbox360.yml']
+  pull_request:
+    paths: ['src/ge_ce_patches.cpp', 'src/ce_patches/**', 'ge_config.toml', 'platform/xbox360/**', 'tools/xex360/**',
+            'scripts/setup_xsdk.py', 'scripts/build_xbox360.py', '.github/workflows/xbox360.yml']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: 'The payload version, four numbers'
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+jobs:
+  hooks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The PowerPC cross compiler and qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-powerpc-linux-gnu qemu-user-static
+      - name: Every hook has a console policy
+        run: python3 -m tools.xex360.hooks ge_config.toml platform/xbox360/hooks360.toml --check
+      - name: xsdk's sources (its tools/elf2xex.py checks the XEX writer)
+        run: python3 scripts/setup_xsdk.py --source-only
+      - name: The patcher
+        run: python3 -m unittest discover -s tools/xex360/tests -t . -v
+      - name: The trampolines and the guest-call bridge, under qemu-ppc
+        run: python3 platform/xbox360/tests/run_hook_tests.py
+      - name: The shared CE data fixes build for big-endian PowerPC
+        run: powerpc-linux-gnu-g++ -std=c++20 -O2 -Wall -c src/ge_ce_patches.cpp -o /dev/null
+
+  payload:
+    needs: hooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      XSDK_TOOLCHAIN: /home/runner/xsdk-gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build cmake python3 curl xz-utils bzip2 texinfo bison flex \
+            libgmp-dev libmpfr-dev libmpc-dev glslang-tools
+      - name: The xsdk toolchain (cached per xsdk pin; building it takes about an hour)
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/xsdk-gcc
+          key: xsdk-gcc-${{ runner.os }}-${{ hashFiles('scripts/setup_xsdk.py') }}
+      - name: xsdk and its toolchain
+        run: python3 scripts/setup_xsdk.py --jobs 4
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if [ -z "$v" ]; then v="0.0.$((GITHUB_RUN_NUMBER % 65536)).0"; fi
+          echo "payload=$v" >> "$GITHUB_OUTPUT"
+      - name: Build and package the payload
+        run: python3 scripts/build_xbox360.py --package --version "${{ steps.version.outputs.payload }}" --jobs 4
+      - name: The payload links as the patcher needs it
+        run: |
+          set -e
+          elf=build/xbox360/payload/ge360_payload.elf
+          readelf -S "$elf" | grep -q '\.rela\.text' || { echo "::error::no relocations kept (--emit-relocs)"; exit 1; }
+          readelf -s "$elf" | grep -q ' ge360_patch_info$' || { echo "::error::no ge360_patch_info"; exit 1; }
+          if readelf -r "$elf" | grep -E 'R_PPC_(SDAREL|EMB|TPREL|DTP|GOT|PLT)'; then
+            echo "::error::relocations the patcher can't move (small data, TLS or PIC)"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goldeneye360-xbox360
+          path: build/xbox360/package/goldeneye360-*-xbox360.zip
+          if-no-files-found: error
