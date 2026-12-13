@@ -4,9 +4,9 @@ name: Xbox 360 build
 #            (the payload's move, the XEX writer against xsdk's elf2xex byte for byte, a whole patch); and the
 #            generated trampolines and the guest-call bridge run under qemu-ppc against a stand-in game, every kind of
 #            hook site the manifest uses
-#   payload  xsdk and its toolchain (cached), then the payload built and packaged; the package is uploaded as an
-#            artifact. It holds no game code or data: the console's default.xex is made from your own files, on your
-#            PC, by the package's patch_game.py.
+#   payload  xsdk and its toolchain (cached), then default.xex (the launcher, payload and hook plan built in) and the
+#            package, uploaded as an artifact. It holds no game code or data: on the console, default.xex patches
+#            your game in data/ and starts it.
 on:
   push:
     branches: ['**'] # not tags: a release tag runs this through xbox360-release.yml
@@ -40,7 +40,7 @@ jobs:
         run: python3 -m tools.xex360.hooks ge_config.toml platform/xbox360/hooks360.toml --check
       - name: xsdk's sources (its tools/elf2xex.py checks the XEX writer)
         run: python3 scripts/setup_xsdk.py --source-only
-      - name: The patcher
+      - name: The patcher (Python, and the launcher's C++ one held to it byte for byte)
         run: python3 -m unittest discover -s tools/xex360/tests -t . -v
       - name: The trampolines and the guest-call bridge, under qemu-ppc
         run: python3 platform/xbox360/tests/run_hook_tests.py
@@ -88,6 +88,8 @@ jobs:
           if readelf -r "$elf" | grep -E 'R_PPC_(SDAREL|EMB|TPREL|DTP|GOT|PLT)'; then
             echo "::error::relocations the patcher can't move (small data, TLS or PIC)"; exit 1
           fi
+          test -s build/xbox360/package/GoldenEye360/default.xex || { echo "::error::no default.xex in the package"; exit 1; }
+          head -c 4 build/xbox360/package/GoldenEye360/default.xex | grep -q XEX2 || { echo "::error::default.xex isn't an XEX2"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: goldeneye360-xbox360

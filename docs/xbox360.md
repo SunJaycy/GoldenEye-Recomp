@@ -28,24 +28,35 @@ the same xsdk pin and toolchain cache, checks under qemu-ppc, a package for the 
 
 ## How it works
 
+The pipeline builds `default.xex`, a launcher with no game code in it. Your game goes in `data/` beside it, as
+Cruis'n USA's ROM goes in `roms/`. On the console:
+
 ```
-your default.xex ──┐                          ┌─ default.xex for the console
- (decrypted)       ├─ tools/xex360/patch.py ──┤   game image, unchanged but for the hook sites
-ge360_payload.elf ─┤   (on your PC)           │   + payload on the next 64 KB page
-hooks.json ────────┘                          └─   + payload imports, entry = payload start
+default.xex (the launcher, from CI)                     goldeneye.xex (made on the console, cached)
+  payload + hook plan built in   ┐                       game image, unchanged but for the hook sites
+data/default.xex (yours,         ├─ patcher ──────────►   + payload on the next 64 KB page
+  decrypted)                     ┘  (first start, or     + payload imports, entry = payload start
+                                     after an update)   ──► started by the launcher
 ```
 
+- **The launcher** (`platform/xbox360/launcher`) reads `data\default.xex`. If `goldeneye.xex` beside it was made from
+  the same game, payload, plan and version (`goldeneye.stamp` holds their SHA-1s), it starts it. Otherwise it runs
+  the patcher, writes `goldeneye.xex` and `ge360_patch_report.txt`, and starts it (xsdk's `xsdk_launch`). The
+  first start takes a few seconds more, with a screen that says so; a problem (no `data\default.xex`, an encrypted
+  one, a hook that doesn't match) stays on screen with what to do.
 - **The payload** (`platform/xbox360`, built with xsdk) is xsdk's C/C++ runtime, the hooks, the CE data fixes
   (`src/ge_ce_patches.cpp`, shared with the PC), the settings and the menu. It's linked at 0x83400000 with
-  `--emit-relocs` (`ge360.ld`) and holds no game code or data, so CI builds it and releases carry it.
-- **The patcher** (`tools/xex360`, Python, no toolchain) reads your decrypted `default.xex`, moves the payload to the
-  first 64 KB page after the game's image (every relocation the linker kept is worked out again: `elf.py`), writes
-  each hook, appends the payload's kernel and XAM imports to the game's import libraries, and writes the XEX with the
-  game's own headers (title ID, TLS, stack, resources) and the payload's start as its entry point. Its structures are
-  those of xsdk's `tools/elf2xex.py`, which runs on the console; a test packs an XEX with elf2xex, reads it and writes
-  it back, and requires the same bytes.
-- **At start** xsdk's `xsdk_start` sets up the C and C++ runtime on the game's main thread; `main()`
-  (`runtime/main.cpp`) names the .xex's folder `ge360:`, points `game:` at `data/` beside it, loads `ge360.ini`,
+  `--emit-relocs` (`ge360.ld`), so the patcher can move it to wherever the game's image ends.
+- **The patcher** reads your decrypted `default.xex`, moves the payload to the first 64 KB page after the game's
+  image (every relocation the linker kept is worked out again), writes each hook, appends the payload's kernel and
+  XAM imports to the game's import libraries, and writes the XEX with the game's own headers (title ID, TLS, stack,
+  resources) and the payload's start as its entry point. It exists twice. `tools/xex360` (Python) is the reference.
+  Its XEX structures are those of xsdk's `tools/elf2xex.py`, which runs on the console, and a test packs an XEX with
+  elf2xex, reads it and writes it back, and requires the same bytes. `platform/xbox360/patcher` (C++) is the one
+  the launcher runs. Tests build it for the PC and for big-endian PowerPC under qemu, and require the same XEX, the
+  same report and the same refusals as the Python, byte for byte.
+- **At start** `goldeneye.xex` runs xsdk's `xsdk_start`, which sets up the C and C++ runtime on the game's main
+  thread. Then `main()` (`runtime/main.cpp`) names the folder `ge360:`, points `game:` at `data/`, loads `ge360.ini`,
   starts the menu's thread and calls the game's own entry point, which never returns.
 
 ### Hooks
@@ -79,19 +90,22 @@ Where `ge_hooks.cpp`'s comments name the instruction a hook replaces or follows,
 
 ## You need
 
-- To build the payload: Linux (Debian, Ubuntu, or WSL) with `build-essential ninja-build cmake python3 curl
-  xz-utils bzip2 texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev glslang-tools`, as for Cruis'n and Daytona.
-  Or skip that and take a release's or CI's package.
-- To make the console's default.xex: Python 3.11 or newer, on any PC.
+- To build: Linux (Debian, Ubuntu, or WSL) with `build-essential ninja-build cmake python3 curl xz-utils bzip2
+  texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev glslang-tools`, as for Cruis'n and Daytona. Or skip that and
+  take a release's or CI's package.
+- XexTool, once, to decrypt your `default.xex` ("Your game files").
 - A console that runs unsigned code (RGH/JTAG, or a softmod such as BadUpdate).
 
 ## Build
 
 ```sh
 python3 scripts/setup_xsdk.py                     # once: xsdk (pinned) and its GCC 15 toolchain into ~/xsdk-gcc (~1 hour)
-python3 scripts/build_xbox360.py --package        # the payload and build/xbox360/package/GoldenEye360/
-python3 scripts/build_xbox360.py --package --game assets   # and default.xex, from your own files
+python3 scripts/build_xbox360.py --package        # default.xex and build/xbox360/package/GoldenEye360/
+python3 scripts/build_xbox360.py --package --game assets   # and your files copied into its data/
 ```
+
+`tools/xex360/patch.py` makes the same `goldeneye.xex` on a PC, from `build/xbox360/payload/ge360_payload.elf` and
+`gen/hooks.json`, if you'd rather check the patch report before copying anything.
 
 ## Your game files
 
@@ -109,12 +123,12 @@ encrypted or LZX-compressed XEX with this command in the message.
 
 1. Put your game's files in `GoldenEye360/data/`: the folder the PC build calls `assets/`, with the decrypted
    `default.xex` among them.
-2. Run `python3 patch_game.py` in `GoldenEye360/`. It writes `GoldenEye360/default.xex` and
-   `ge360_patch_report.txt`.
-3. Copy `GoldenEye360/` to a USB drive or the hard disk and start `default.xex` from Aurora.
+2. Copy `GoldenEye360/` to a USB drive or the hard disk and start `default.xex` from Aurora.
 
-The game finds its files in `data/` (`game:` points there); the payload's own are beside `default.xex`:
-`ge360.ini`, and xsdk's log, `default.log`, written before `game:` moves.
+The first start prepares `goldeneye.xex` beside it, then starts it. Later starts go straight in until the package
+or your files change. The game finds its files in `data/` (`game:` points there). The rest sits beside
+`default.xex`: `ge360.ini`, `ge360_patch_report.txt`, and xsdk's logs, `default.log` (the launcher) and
+`goldeneye.log` (the game's payload, written before `game:` moves).
 
 **Back + Start** opens the GoldenEye 360 menu. The chord is taken out of the pad the game reads, so the game
 doesn't pause too. It's XAM's message box, drawn by the system over the game's frame; the game keeps running and XAM
@@ -131,25 +145,28 @@ holds the controller while it's open. Its toggles are saved to `ge360.ini`:
 - **hooks**: every hook has a policy; the patcher's tests (`tools/xex360/tests`). The payload, linked at one base and
   moved, is byte for byte the payload linked at the other. An XEX elf2xex packed comes back byte for byte. A whole
   patch of a synthetic game is checked: image, imports merged and their records, entry, patch info, a native hook's
-  branch and slot, and a `return` without an epilogue refused. Then the trampolines and the guest-call bridge run
+  branch and slot, and a `return` without an epilogue refused. The launcher's C++ patcher, built for the PC and for
+  big-endian PowerPC (run under qemu), must give the same XEX, report and refusals as the Python. Then the trampolines and the guest-call bridge run
   under qemu-ppc (`platform/xbox360/tests/run_hook_tests.py`) against a stand-in game with a site of every kind the
   manifest uses (before, after, a moved `bl` and `bc`, `jump_address`, both bool forms, `return`, a hook calling the
   game, every non-volatile register, CR, CTR and XER kept). qemu-ppc has no 64-bit CPU for a 32-bit process, so there
   the GPR saves are built 32-bit (`GE360_GPR32`); the console build saves all 64 bits.
-- **payload**: xsdk's toolchain (cached), the payload and the package, uploaded as an artifact. It also checks that the
+- **payload**: xsdk's toolchain (cached), the launcher (`default.xex`), the payload and the package, uploaded as an
+  artifact. It also checks that the
   ELF kept its relocations and has none the patcher can't move (small data, TLS, PIC).
 
 `xbox360-release.yml`: push `xbox360-v1.2.3` (or run it by hand) for a release with the package. The package has no
-game code, so it goes to this repository unless `GE360_RELEASE_REPO` names another.
+game code (its `default.xex` is the launcher), so it goes to this repository unless `GE360_RELEASE_REPO` names
+another.
 
 ## What's been run, and what hasn't
 
-Run here and in CI: everything under "Checks". Not yet: the payload built by xsdk's GCC (the toolchain's sources
-can't be fetched from where this was written; CI builds it), and the console. First things to look at on it, in
-`default.log` and `ge360_patch_report.txt`:
+Run in CI: everything under "Checks", and the launcher and payload built by xsdk's GCC. Not yet: the console. First
+things to look at on it, in `default.log`, `goldeneye.log` and `ge360_patch_report.txt`:
 
-1. The patch report's `expect` checks pass against your XEX. If one fails, the message says what's there instead.
-2. The log reaches `ge360: starting the game`, and the game boots to its title screen. The XEX keeps the game's TLS
+1. The launcher's screen, then the patch report's `expect` checks pass against your XEX. If one fails, the screen
+   says what's there instead.
+2. `goldeneye.log` reaches `ge360: starting the game`, and the game boots to its title screen. The XEX keeps the game's TLS
    info with 16 more slots for xsdk's threads; the game's title ID, so its saves are its own.
 3. `ge360: CE data fixes applied` at the first input poll; the debug menu with LB once it's on in the menu.
 4. A level where a CE hack function runs (MP with armor, the watch volume sliders).

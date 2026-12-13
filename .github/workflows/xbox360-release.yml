@@ -3,8 +3,8 @@ name: Xbox 360 release
 # by hand with a version. It runs the Xbox 360 checks and build first (xbox360.yml), then attaches
 # goldeneye360-<version>-xbox360.zip to a release.
 #
-# The package holds no game code or data (the console's default.xex is made from your own files by its
-# patch_game.py), so by default the release is made in this repository. To publish somewhere else instead (a private
+# The package holds no game code or data (its default.xex patches your own game, in data/, on the console), so by
+# default the release is made in this repository. To publish somewhere else instead (a private
 # builds repository, as jgordon165/daytona-arcade-builds is for Daytona), set in Settings > Secrets and variables >
 # Actions:
 #   variable GE360_RELEASE_REPO   the repository the releases go to
@@ -75,7 +75,7 @@ jobs:
             export GH_TOKEN="$OTHER_TOKEN"
           fi
           tag="xbox360-v$VERSION"
-          notes="GoldenEye 007 for the Xbox 360 (native), $VERSION, from $GITHUB_REPOSITORY@$GITHUB_SHA. Put your own game files in GoldenEye360/data (default.xex decrypted), run patch_game.py on your PC, then copy GoldenEye360 to the console and start default.xex. See README.txt inside."
+          notes="GoldenEye 007 for the Xbox 360 (native), $VERSION, from $GITHUB_REPOSITORY@$GITHUB_SHA. Put your own game files in GoldenEye360/data (default.xex decrypted), copy GoldenEye360 to the console and start default.xex; the first start prepares the game. See README.txt inside."
           ls -l dist
           if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then
             gh release upload "$tag" dist/*.zip --repo "$repo" --clobber

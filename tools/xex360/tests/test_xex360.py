@@ -24,12 +24,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from tools.xex360 import ppc  # noqa: E402
+from tools.xex360 import hooks, ppc  # noqa: E402
 from tools.xex360.elf import Elf  # noqa: E402
 from tools.xex360.patch import PATCH_INFO_MAGIC, patch  # noqa: E402
 from tools.xex360.xex import Xex, write_xex  # noqa: E402
 
 CC = "powerpc-linux-gnu-gcc"
+HOST_CXX = shutil.which("g++") or shutil.which("clang++")
+PATCHER = ROOT / "platform/xbox360/patcher"
 LINKER_SCRIPT = ROOT / "platform/xbox360/ge360.ld"
 GAME_FUNCTION = 0x82100000
 GAME_DATA = 0x82200010
@@ -332,3 +334,98 @@ class XexTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(have_toolchain(), f"no {CC}: apt install gcc-powerpc-linux-gnu")
+@unittest.skipUnless(find_elf2xex(), "no xsdk tools/elf2xex.py: python3 scripts/setup_xsdk.py --source-only")
+@unittest.skipUnless(HOST_CXX, "no host C++ compiler")
+class ConsolePatcherTest(unittest.TestCase):
+    """platform/xbox360/patcher, the patcher the launcher runs on the console, built for this PC: the same XEX and the
+    same report as patch.py, and the same refusals."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(tempfile.mkdtemp(prefix="ge360-cpp-"))
+        cls.cli = cls.work / "ge360_patch"
+        subprocess.run([HOST_CXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(PATCHER / "patcher.cpp"),
+                        str(PATCHER / "sha1.cpp"), str(PATCHER / "cli.cpp"), "-o", str(cls.cli)], check=True)
+        cls.game_path = XexTest().game_xex(cls.work)
+        cls.game = Xex(cls.game_path.read_bytes())
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def compare(self, plan, payload_path, label):
+        plan_path = self.work / f"{label}.txt"
+        plan_path.write_text(hooks.plan_text(plan))
+        out, report = self.work / f"{label}.xex", self.work / f"{label}.report"
+        run = subprocess.run([str(self.cli), str(self.game_path), str(payload_path), str(plan_path), str(out),
+                              str(report)], capture_output=True, text=True)
+        try:
+            expected, expected_report = patch(self.game_path.read_bytes(), payload_path.read_bytes(), plan)
+        except ppc.PatchError as error:
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertEqual(run.stderr.strip(), f"xex360: {error}")
+            return
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(out.read_bytes(), expected)
+        self.assertEqual(report.read_text().splitlines(), expected_report)
+
+    def test_patch_and_skip(self):
+        site = self.game.entry
+        payload = build_payload(self.work, 0x83400000)
+        self.compare({"version": 1, "sites": [
+            {"name": "t_patch", "address": site, "mode": "patch", "expect": 0x38600000, "expect_bl": None,
+             "write": 0x38600001, "why": ""},
+            {"name": "t_skip", "address": site + 4, "mode": "skip", "expect": None, "expect_bl": None,
+             "write": None, "why": "the console does this itself"}]}, payload, "patch")
+
+    def test_native(self):
+        site = self.game.entry
+        payload = build_payload(self.work, 0x83400000, site_next=site + 4)
+        native = {"name": "t_native", "address": site, "mode": "native", "expect": 0x38600000, "expect_bl": None,
+                  "write": None, "why": "", "trampoline": "ge360_tramp_0", "slot": "ge360_slot_0", "returns": True}
+        self.compare({"version": 1, "sites": [native]}, payload, "native")
+
+    @unittest.skipUnless(shutil.which("powerpc-linux-gnu-g++") and shutil.which("qemu-ppc-static"),
+                         "no powerpc-linux-gnu-g++ or qemu-ppc-static")
+    def test_big_endian_host(self):
+        """As on the console: the patcher built for big-endian PowerPC, run under qemu."""
+        cli = self.work / "ge360_patch_ppc"
+        subprocess.run(["powerpc-linux-gnu-g++", "-std=c++20", "-O2", "-static", str(PATCHER / "patcher.cpp"),
+                        str(PATCHER / "sha1.cpp"), str(PATCHER / "cli.cpp"), "-o", str(cli)], check=True)
+        site = self.game.entry
+        payload = build_payload(self.work, 0x83400000, site_next=site + 4)
+        plan = {"version": 1, "sites": [
+            {"name": "t_native", "address": site, "mode": "native", "expect": 0x38600000, "expect_bl": None,
+             "write": None, "why": "", "trampoline": "ge360_tramp_0", "slot": "ge360_slot_0", "returns": True}]}
+        (self.work / "be.txt").write_text(hooks.plan_text(plan))
+        out, report = self.work / "be.xex", self.work / "be.report"
+        subprocess.run(["qemu-ppc-static", str(cli), str(self.game_path), str(payload), str(self.work / "be.txt"),
+                        str(out), str(report)], check=True)
+        expected, expected_report = patch(self.game_path.read_bytes(), payload.read_bytes(), plan)
+        self.assertEqual(out.read_bytes(), expected)
+        self.assertEqual(report.read_text().splitlines(), expected_report)
+
+    def test_refusals(self):
+        site = self.game.entry
+        payload = build_payload(self.work, 0x83400000, site_next=site + 4)
+        wrong = {"name": "t_wrong", "address": site, "mode": "patch", "expect": 0x38600005, "expect_bl": None,
+                 "write": 0x38600001, "why": ""}
+        self.compare({"version": 1, "sites": [wrong]}, payload, "wrong")
+        no_epilogue = {"name": "t_return", "address": site + 4, "mode": "native", "expect": None, "expect_bl": None,
+                       "write": None, "why": "", "trampoline": "ge360_tramp_0", "slot": None, "returns": True}
+        self.compare({"version": 1, "sites": [no_epilogue]}, payload, "return")
+        encrypted = bytearray(self.game_path.read_bytes())
+        count = struct.unpack_from(">I", encrypted, 0x14)[0]
+        for index in range(count):
+            key, value = struct.unpack_from(">II", encrypted, 0x18 + 8 * index)
+            if key == 0x000003FF:
+                struct.pack_into(">H", encrypted, value + 4, 1)
+        bad = self.work / "encrypted.xex"
+        bad.write_bytes(encrypted)
+        run = subprocess.run([str(self.cli), str(bad), str(payload), str(self.work / "patch.txt"),
+                              str(self.work / "x.xex"), str(self.work / "x.txt")], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("xextool", run.stderr)

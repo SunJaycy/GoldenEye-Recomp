@@ -1,0 +1,15 @@
+// Generated from launcher/embed.S.in by platform/xbox360/CMakeLists.txt: the payload and its plan, in the launcher.
+	.section .rodata.ge360_embedded,"a",@progbits
+	.balign	16
+	.globl	ge360_embedded_payload
+ge360_embedded_payload:
+	.incbin	"@GE360_PAYLOAD_ELF@"
+	.globl	ge360_embedded_payload_end
+ge360_embedded_payload_end:
+	.balign	4
+	.globl	ge360_embedded_plan
+ge360_embedded_plan:
+	.incbin	"@GE360_PLAN@"
+	.globl	ge360_embedded_plan_end
+ge360_embedded_plan_end:
+	.byte	0

@@ -1,9 +1,12 @@
-# The Xbox 360 payload: what tools/xex360/patch.py adds to your GoldenEye default.xex (docs/xbox360.md).
+# The Xbox 360 build (docs/xbox360.md):
 #
 #   cmake -S platform/xbox360 -B build/xbox360/payload -DCMAKE_TOOLCHAIN_FILE=extern/xsdk/cmake/xsdk.cmake
 #
-# scripts/build_xbox360.py runs this. It makes ge360_payload.elf and hooks.json: no game code, no game data, so it is
-# what CI builds and what a release carries. The game is added on your PC, from your own files, by the patcher.
+# scripts/build_xbox360.py runs this. It makes
+#   default.xex          the launcher: patches your game, in data\ beside it, on the console and starts it
+#   ge360_payload.elf    what the patcher adds to your game (built into default.xex)
+#   hooks.json, ge360_plan.txt   the hooks, for the patcher (built into default.xex)
+# None of it holds game code or data, so it is what CI builds and what a release carries.
 cmake_minimum_required(VERSION 3.25)
 project(ge360 C CXX ASM)
 
@@ -23,13 +26,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(GENERATED
   "${GEN}/ge360_trampolines.S" "${GEN}/ge360_dispatch.cpp" "${GEN}/ge360_hooks_decl.h"
-  "${GEN}/ge360_game_symbols.ld" "${GEN}/hooks.json")
+  "${GEN}/ge360_game_symbols.ld" "${GEN}/hooks.json" "${GEN}/ge360_plan.txt")
 add_custom_command(OUTPUT ${GENERATED}
   COMMAND "${Python3_EXECUTABLE}" -m tools.xex360.hooks "${GE_ROOT}/ge_config.toml"
     "${CMAKE_CURRENT_LIST_DIR}/hooks360.toml" "${GEN}"
   WORKING_DIRECTORY "${GE_ROOT}"
   DEPENDS "${GE_ROOT}/ge_config.toml" "${CMAKE_CURRENT_LIST_DIR}/hooks360.toml" "${GE_ROOT}/tools/xex360/hooks.py"
   VERBATIM)
+
+set(GE360_TITLE_ID 0x47450360 CACHE STRING "The launcher's title ID (the game keeps its own)")
+set(GE360_PAYLOAD_ELF "${CMAKE_CURRENT_BINARY_DIR}/ge360_payload.elf")
+set(GE360_PLAN "${GEN}/ge360_plan.txt")
+
+# The launcher, default.xex: an ordinary xsdk title, with xsdk's layout, so in a folder of its own; added before the
+# payload's link flags change below (a directory's flags at its end apply to all its targets).
+add_subdirectory(launcher)
 
 add_executable(ge360_payload
   runtime/main.cpp
